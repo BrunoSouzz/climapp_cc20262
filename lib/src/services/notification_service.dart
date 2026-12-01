@@ -20,8 +20,13 @@ class NotificationService {
       ValueNotifier<RemoteMessage?>(null);
 
   bool _handlersConfigured = false;
+  String? _pendingCityRoute;
 
   Future<void> initialize() async {
+    // Configura handlers antes mesmo da permissão para garantir captura de
+    // onMessageOpenedApp / getInitialMessage caso o app seja aberto por toque.
+    _setupMessageHandlers();
+
     // 1. Solicita permissão ao usuário (iOS e Android 13+)
     final NotificationSettings settings = await _fcm.requestPermission(
       alert: true,
@@ -52,8 +57,6 @@ class NotificationService {
       _fcm.onTokenRefresh.listen((newToken) {
         debugPrint('FCM Token atualizado: $newToken');
       });
-
-      _setupMessageHandlers();
     } else {
       debugPrint('Permissão de notificação negada ou não configurada.');
     }
@@ -69,14 +72,14 @@ class NotificationService {
     // Background: app minimizado e aberto pelo toque na notificação
     FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
       debugPrint('Toque na notificação (Background): ${message.data}');
-      _handleDeepLink(message);
+      handleNotificationTap(message);
     });
 
     // Terminated: app fechado e iniciado pelo toque na notificação
     _fcm.getInitialMessage().then((RemoteMessage? message) {
       if (message != null) {
         debugPrint('App inicializado a partir de notificação: ${message.data}');
-        _handleDeepLink(message);
+        handleNotificationTap(message);
       }
     });
   }
@@ -157,17 +160,41 @@ class NotificationService {
               ? SnackBarAction(
                   label: 'Ver clima',
                   textColor: const Color(0xFF7693FF),
-                  onPressed: () => _handleDeepLink(message),
+                  onPressed: () => handleNotificationTap(message),
                 )
               : null,
         ),
       );
   }
 
-  void _handleDeepLink(RemoteMessage message) {
+  /// Navega para a cidade indicada na notificação ou guarda a rota até o Navigator montar.
+  @visibleForTesting
+  void handleNotificationTap(RemoteMessage message) {
     final String? city = message.data['city']?.toString().trim();
-    if (city != null && city.isNotEmpty) {
-      navigatorKey.currentState?.pushNamed('/weather', arguments: city);
+    if (city == null || city.isEmpty) return;
+
+    final navState = navigatorKey.currentState;
+    if (navState != null) {
+      _pendingCityRoute = null;
+      navState.pushNamed('/weather', arguments: city);
+      return;
+    }
+
+    _pendingCityRoute = city;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      consumePendingNavigation();
+    });
+  }
+
+  /// Executa navegação pendente originada de notificação recebida com app fechado (terminated).
+  void consumePendingNavigation() {
+    final city = _pendingCityRoute;
+    if (city == null || city.isEmpty) return;
+
+    final navState = navigatorKey.currentState;
+    if (navState != null) {
+      _pendingCityRoute = null;
+      navState.pushNamed('/weather', arguments: city);
     }
   }
 }

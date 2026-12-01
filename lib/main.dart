@@ -9,6 +9,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
 
 import 'firebase_options.dart';
 
@@ -41,46 +42,64 @@ Future<void> main() async {
   runApp(const MyApp());
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends StatefulWidget {
   const MyApp({super.key});
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      NotificationService().consumePendingNavigation();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final notificationService = NotificationService();
 
-    return MaterialApp(
-      navigatorKey: notificationService.navigatorKey,
-      scaffoldMessengerKey: notificationService.scaffoldMessengerKey,
-      title: 'Climapp',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
-        // Texto branco: todas as telas usam fundo escuro/azul.
-        textTheme: GoogleFonts.montserratTextTheme(
-          Theme.of(context).textTheme,
-        ).apply(bodyColor: Colors.white, displayColor: Colors.white),
+    return ChangeNotifierProvider<ListCityController>(
+      create: (_) => ListCityController(),
+      child: MaterialApp(
+        navigatorKey: notificationService.navigatorKey,
+        scaffoldMessengerKey: notificationService.scaffoldMessengerKey,
+        title: 'Climapp',
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+          // Texto branco: todas as telas usam fundo escuro/azul.
+          textTheme: GoogleFonts.montserratTextTheme(
+            Theme.of(context).textTheme,
+          ).apply(bodyColor: Colors.white, displayColor: Colors.white),
+        ),
+        onGenerateRoute: (settings) {
+          if (settings.name == '/weather') {
+            final args = settings.arguments;
+            if (args is WeatherForecastModel) {
+              return MaterialPageRoute(
+                builder: (_) => WeatherCityScreen(weatherForecastModel: args),
+              );
+            }
+            if (args is String && args.trim().isNotEmpty) {
+              return MaterialPageRoute(
+                builder: (_) =>
+                    _WeatherRouteLoaderScreen(cityName: args.trim()),
+              );
+            }
+          }
+          return null;
+        },
+        home: const WelcomeScreen(),
       ),
-      onGenerateRoute: (settings) {
-        if (settings.name == '/weather') {
-          final args = settings.arguments;
-          if (args is WeatherForecastModel) {
-            return MaterialPageRoute(
-              builder: (_) => WeatherCityScreen(weatherForecastModel: args),
-            );
-          }
-          if (args is String && args.trim().isNotEmpty) {
-            return MaterialPageRoute(
-              builder: (_) => _WeatherRouteLoaderScreen(cityName: args.trim()),
-            );
-          }
-        }
-        return null;
-      },
-      home: const WelcomeScreen(),
     );
   }
 }
 
-/// Carrega os dados da cidade recebida via deep link de notificação push.
+/// Carrega os dados da cidade recebida via deep link de notificação push,
+/// usando o cache offline automaticamente quando não há conexão.
 class _WeatherRouteLoaderScreen extends StatefulWidget {
   const _WeatherRouteLoaderScreen({required this.cityName});
 
@@ -92,23 +111,27 @@ class _WeatherRouteLoaderScreen extends StatefulWidget {
 }
 
 class _WeatherRouteLoaderScreenState extends State<_WeatherRouteLoaderScreen> {
-  late Future<WeatherForecastModel> _forecastFuture;
+  late Future<CityForecastFetchResult> _forecastFuture;
 
   @override
   void initState() {
     super.initState();
-    _forecastFuture = ListCityController.fetchCityForecast(widget.cityName);
+    _forecastFuture = ListCityController.fetchCityForecastWithCache(
+      widget.cityName,
+    );
   }
 
   void _retry() {
     setState(() {
-      _forecastFuture = ListCityController.fetchCityForecast(widget.cityName);
+      _forecastFuture = ListCityController.fetchCityForecastWithCache(
+        widget.cityName,
+      );
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<WeatherForecastModel>(
+    return FutureBuilder<CityForecastFetchResult>(
       future: _forecastFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
@@ -154,7 +177,12 @@ class _WeatherRouteLoaderScreenState extends State<_WeatherRouteLoaderScreen> {
           );
         }
 
-        return WeatherCityScreen(weatherForecastModel: snapshot.data!);
+        final data = snapshot.data!;
+        return WeatherCityScreen(
+          weatherForecastModel: data.model,
+          isOffline: data.isOffline,
+          lastUpdatedAt: data.updatedAt,
+        );
       },
     );
   }

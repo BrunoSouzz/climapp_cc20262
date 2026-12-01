@@ -13,10 +13,28 @@ class FloatingCompassWidget extends StatelessWidget {
   final double heading;
   final VoidCallback? onTap;
 
+  static const List<String> _directions = [
+    'N',
+    'NE',
+    'L',
+    'SE',
+    'S',
+    'SO',
+    'O',
+    'NO',
+  ];
+
+  static String cardinalFromHeading(double heading) {
+    final double normalized = (heading % 360 + 360) % 360;
+    final int index = ((normalized + 22.5) ~/ 45) % 8;
+    return _directions[index];
+  }
+
   @override
   Widget build(BuildContext context) {
     final double normalizedHeading = (heading % 360 + 360) % 360;
     final double headingRadians = normalizedHeading * (math.pi / 180);
+    final String cardinal = cardinalFromHeading(normalizedHeading);
 
     return Material(
       color: Colors.transparent,
@@ -26,8 +44,8 @@ class FloatingCompassWidget extends StatelessWidget {
         child: Tooltip(
           message: 'Alinhar mapa ao Norte',
           child: Container(
-            width: 68,
-            height: 68,
+            width: 72,
+            height: 72,
             padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
               shape: BoxShape.circle,
@@ -60,16 +78,20 @@ class FloatingCompassWidget extends StatelessWidget {
                     height: 1,
                   ),
                 ),
-                Transform.rotate(
-                  angle: -headingRadians,
-                  child: const Icon(
-                    Icons.explore,
-                    size: 32,
-                    color: Color(0xFF7693FF),
+                const SizedBox(height: 2),
+                SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: Transform.rotate(
+                    angle: -headingRadians,
+                    child: CustomPaint(
+                      painter: _CompassNeedlePainter(),
+                    ),
                   ),
                 ),
+                const SizedBox(height: 2),
                 Text(
-                  '${normalizedHeading.toStringAsFixed(0)}°',
+                  '${normalizedHeading.toStringAsFixed(0)}° $cardinal',
                   style: const TextStyle(
                     color: Colors.white70,
                     fontSize: 9,
@@ -84,4 +106,54 @@ class FloatingCompassWidget extends StatelessWidget {
       ),
     );
   }
+}
+
+class _CompassNeedlePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = math.min(size.width, size.height) / 2;
+
+    final ringPaint = Paint()
+      ..color = const Color(0xFF7693FF).withValues(alpha: 0.35)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    canvas.drawCircle(center, radius - 1, ringPaint);
+
+    // Ponta Norte (vermelha, aponta exatamente para cima em 0°)
+    final northPath = Path()
+      ..moveTo(center.dx, center.dy - radius + 2)
+      ..lineTo(center.dx + radius * 0.28, center.dy)
+      ..lineTo(center.dx - radius * 0.28, center.dy)
+      ..close();
+    canvas.drawPath(
+      northPath,
+      Paint()
+        ..color = Colors.redAccent
+        ..style = PaintingStyle.fill,
+    );
+
+    // Ponta Sul (azul clara/branca)
+    final southPath = Path()
+      ..moveTo(center.dx, center.dy + radius - 2)
+      ..lineTo(center.dx + radius * 0.28, center.dy)
+      ..lineTo(center.dx - radius * 0.28, center.dy)
+      ..close();
+    canvas.drawPath(
+      southPath,
+      Paint()
+        ..color = const Color(0xFFDCE6FF)
+        ..style = PaintingStyle.fill,
+    );
+
+    // Pivô central
+    canvas.drawCircle(
+      center,
+      2.6,
+      Paint()..color = Colors.white,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

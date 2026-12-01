@@ -26,6 +26,14 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>O Climapp usa sua localização para centralizar o mapa climático e mostrar o clima na sua região.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>O Climapp usa os sensores de movimento para exibir a direção da bússola no mapa.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

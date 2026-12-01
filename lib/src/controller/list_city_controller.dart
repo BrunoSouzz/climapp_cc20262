@@ -5,23 +5,60 @@ import 'dart:io';
 import 'package:climapp_cc20262/src/enums/enviroments_enum.dart';
 import 'package:climapp_cc20262/src/models/weather_forecast_model.dart';
 import 'package:climapp_cc20262/src/services/device_info_service.dart';
+import 'package:climapp_cc20262/src/services/weather_cache_service.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 enum LoadStatus { loading, success, noInternet, error }
 
+class CityForecastFetchResult {
+  const CityForecastFetchResult({
+    required this.model,
+    required this.isOffline,
+    this.updatedAt,
+  });
+
+  final WeatherForecastModel model;
+  final bool isOffline;
+  final DateTime? updatedAt;
+}
+
 class ListCityController extends ChangeNotifier {
-  ListCityController({DeviceInfoService? deviceInfoService})
-    : _deviceInfoService = deviceInfoService ?? DeviceInfoService();
+  ListCityController({
+    DeviceInfoService? deviceInfoService,
+    WeatherCacheService? cacheService,
+    Future<bool> Function()? offlineChecker,
+    Future<List<WeatherForecastModel>> Function()? citiesFetcher,
+  }) : this._(
+         deviceInfoService: deviceInfoService,
+         cacheService: cacheService,
+         offlineChecker: offlineChecker,
+         citiesFetcher: citiesFetcher,
+       );
+
+  ListCityController._({
+    DeviceInfoService? deviceInfoService,
+    WeatherCacheService? cacheService,
+    this._offlineChecker,
+    this._citiesFetcher,
+  }) : _deviceInfoService = deviceInfoService ?? DeviceInfoService(),
+       _cacheService = cacheService ?? WeatherCacheService();
 
   final DeviceInfoService _deviceInfoService;
+  final WeatherCacheService _cacheService;
+  final Future<bool> Function()? _offlineChecker;
+  final Future<List<WeatherForecastModel>> Function()? _citiesFetcher;
 
   List<WeatherForecastModel> allCities = [];
   List<WeatherForecastModel> filteredCities = [];
 
   LoadStatus status = LoadStatus.loading;
   String? errorMessage;
+
+  bool isOfflineMode = false;
+  bool isUsingCachedData = false;
+  DateTime? lastUpdatedAt;
 
   DeviceCountryResult? deviceCountryResult;
   String get deviceCountry => deviceCountryResult?.displayLabel ?? '';
@@ -45,13 +82,26 @@ class ListCityController extends ChangeNotifier {
   void startMonitoring() {
     _connectivitySub ??= Connectivity().onConnectivityChanged.listen((results) {
       final online = !results.contains(ConnectivityResult.none);
-      if (online && status == LoadStatus.noInternet) {
+      if (!online) {
+        if (!isOfflineMode) {
+          isOfflineMode = true;
+          notifyListeners();
+        }
+        return;
+      }
+
+      if (status == LoadStatus.noInternet ||
+          isOfflineMode ||
+          isUsingCachedData) {
         loadCities();
       }
     });
   }
 
   Future<bool> _isOffline() async {
+    if (_offlineChecker != null) {
+      return _offlineChecker();
+    }
     final results = await Connectivity().checkConnectivity();
     return results.contains(ConnectivityResult.none);
   }
@@ -65,7 +115,9 @@ class ListCityController extends ChangeNotifier {
     if (_requesting) return;
     _requesting = true;
 
-    status = LoadStatus.loading;
+    if (allCities.isEmpty) {
+      status = LoadStatus.loading;
+    }
     errorMessage = null;
     notifyListeners();
 
@@ -75,26 +127,50 @@ class ListCityController extends ChangeNotifier {
           .getDeviceCountryDetails();
 
       if (await _isOffline()) {
-        status = LoadStatus.noInternet;
+        await _loadFromCacheOrNoInternet();
         return;
       }
 
-      allCities = await getWeatherForecast();
+      isOfflineMode = false;
+      final fetched = await (_citiesFetcher != null
+          ? _citiesFetcher()
+          : getWeatherForecast());
+      await _cacheService.saveCities(fetched);
+      allCities = fetched;
       _applyFilter();
+      lastUpdatedAt = DateTime.now();
+      isUsingCachedData = false;
       status = LoadStatus.success;
     } on SocketException {
-      status = LoadStatus.noInternet;
+      await _loadFromCacheOrNoInternet();
     } on TimeoutException {
-      status = LoadStatus.noInternet;
+      await _loadFromCacheOrNoInternet();
     } on http.ClientException {
-      status = LoadStatus.noInternet;
+      await _loadFromCacheOrNoInternet();
     } catch (e) {
       debugPrint('Erro ao carregar cidades: $e');
-      errorMessage = e.toString().replaceFirst('Exception: ', '');
-      status = LoadStatus.error;
+      if (allCities.isEmpty) {
+        errorMessage = e.toString().replaceFirst('Exception: ', '');
+        status = LoadStatus.error;
+      }
     } finally {
       _requesting = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> _loadFromCacheOrNoInternet() async {
+    isOfflineMode = true;
+    final cached = await _cacheService.loadCities();
+    if (cached != null && cached.cities.isNotEmpty) {
+      allCities = cached.cities;
+      _applyFilter();
+      lastUpdatedAt = cached.updatedAt;
+      isUsingCachedData = true;
+      status = LoadStatus.success;
+    } else {
+      isUsingCachedData = false;
+      status = LoadStatus.noInternet;
     }
   }
 
@@ -153,6 +229,74 @@ class ListCityController extends ChangeNotifier {
     }
 
     throw Exception('Erro ao carregar dados (HTTP ${response.statusCode})');
+  }
+
+  /// Busca a previsão de uma cidade com fallback automático para cache offline.
+  static Future<CityForecastFetchResult> fetchCityForecastWithCache(
+    String city, {
+    WeatherCacheService? cacheService,
+    Future<WeatherForecastModel> Function(String city)? fetcher,
+    Future<bool> Function()? offlineChecker,
+  }) async {
+    final cache = cacheService ?? WeatherCacheService();
+    final isOffline = offlineChecker != null
+        ? await offlineChecker()
+        : (await Connectivity().checkConnectivity()).contains(
+            ConnectivityResult.none,
+          );
+
+    if (isOffline) {
+      final cached = await cache.getCachedCity(city);
+      if (cached != null) {
+        return CityForecastFetchResult(
+          model: cached.city,
+          isOffline: true,
+          updatedAt: cached.updatedAt,
+        );
+      }
+      throw const SocketException('Sem conexão com a internet');
+    }
+
+    try {
+      final model = await (fetcher ?? fetchCityForecast)(city);
+      final now = DateTime.now();
+      await cache.saveCity(model, savedAt: now);
+      return CityForecastFetchResult(
+        model: model,
+        isOffline: false,
+        updatedAt: now,
+      );
+    } on SocketException {
+      final cached = await cache.getCachedCity(city);
+      if (cached != null) {
+        return CityForecastFetchResult(
+          model: cached.city,
+          isOffline: true,
+          updatedAt: cached.updatedAt,
+        );
+      }
+      rethrow;
+    } on TimeoutException {
+      final cached = await cache.getCachedCity(city);
+      if (cached != null) {
+        return CityForecastFetchResult(
+          model: cached.city,
+          isOffline: true,
+          updatedAt: cached.updatedAt,
+        );
+      }
+      rethrow;
+    } on http.ClientException {
+      final cached = await cache.getCachedCity(city);
+      if (cached != null) {
+        return CityForecastFetchResult(
+          model: cached.city,
+          isOffline: true,
+          updatedAt: cached.updatedAt,
+        );
+      }
+      rethrow;
+    }
   }
 
   @override
